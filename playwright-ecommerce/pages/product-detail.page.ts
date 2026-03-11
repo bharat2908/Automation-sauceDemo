@@ -1,0 +1,37 @@
+import { Page, Locator, expect } from '@playwright/test';
+import { BasePage } from './base.page';
+
+export class ProductDetailPage extends BasePage {
+  readonly productName: Locator;
+  readonly productDescription: Locator;
+  readonly productPrice: Locator;
+  readonly addToCartButton: Locator;
+  readonly removeButton: Locator;
+  readonly backButton: Locator;
+  readonly productImage: Locator;
+
+  constructor(page: Page) {
+    super(page);
+    this.productName        = page.locator('[data-test="inventory-item-name"]');
+    this.productDescription = page.locator('[data-test="inventory-item-desc"]');
+    this.productPrice       = page.locator('[data-test="inventory-item-price"]');
+    this.addToCartButton    = page.locator('[data-test^="add-to-cart"]');
+    this.removeButton       = page.locator('[data-test^="remove"]');
+    this.backButton         = page.locator('[data-test="back-to-products"]');
+    this.productImage       = page.locator('.inventory_details_img');
+  }
+
+  async expectProductDetail(name: string): Promise<void> {
+    await expect(this.productName).toHaveText(name);
+    await expect(this.productPrice).toBeVisible();
+    await expect(this.productDescription).toBeVisible();
+  }
+
+  async addToCart(): Promise<void> {
+    await this.addToCartButton.click();
+  }
+
+  async goBack(): Promise<void> {
+    await this.backButton.click();
+  }
+}

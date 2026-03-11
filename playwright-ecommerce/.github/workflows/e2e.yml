@@ -1,0 +1,220 @@
+name: 🧪 E2E Automation Suite
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Daily health check at 6:00 AM UTC
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      test_suite:
+        description: 'Test suite to run'
+        required: false
+        default: 'all'
+        type: choice
+        options: [all, smoke, regression, health, auth, cart, checkout, product]
+      browser:
+        description: 'Browser'
+        required: false
+        default: 'chromium'
+        type: choice
+        options: [chromium, firefox, webkit, all]
+      browserstack:
+        description: 'Run on BrowserStack'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  BASE_URL: https://www.saucedemo.com
+  ENV: production
+  STANDARD_USER: standard_user
+  TEST_PASSWORD: secret_sauce
+
+jobs:
+  # ─── Lint & Type Check ────────────────────────────────────
+  quality:
+    name: 🔍 Type Check & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx tsc --noEmit
+
+  # ─── Smoke Tests (fast, on every PR) ─────────────────────
+  smoke:
+    name: 💨 Smoke Tests
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install chromium --with-deps
+      - name: Create output dirs
+        run: mkdir -p test-results playwright-report
+      - name: Run smoke tests
+        run: npx playwright test --grep "@smoke" --project=chromium
+        env:
+          CI: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-report
+          path: playwright-report/
+          retention-days: 7
+
+  # ─── Full Regression Suite ────────────────────────────────
+  regression:
+    name: 🔁 Regression Suite (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    needs: smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install ${{ matrix.browser }} --with-deps
+      - name: Create output dirs
+        run: mkdir -p test-results playwright-report
+      - name: Run regression tests - ${{ matrix.browser }}
+        run: npx playwright test --project=${{ matrix.browser }}
+        env:
+          CI: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regression-report-${{ matrix.browser }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  # ─── Mobile Tests ─────────────────────────────────────────
+  mobile:
+    name: 📱 Mobile Tests
+    runs-on: ubuntu-latest
+    needs: smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install chromium webkit --with-deps
+      - name: Create output dirs
+        run: mkdir -p test-results playwright-report
+      - name: Run mobile tests
+        run: npx playwright test --project=mobile-chrome --project=mobile-safari
+        env:
+          CI: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobile-report
+          path: playwright-report/
+          retention-days: 7
+
+  # ─── BrowserStack (manual trigger only) ──────────────────
+  browserstack:
+    name: ☁️ BrowserStack Cross-Browser
+    runs-on: ubuntu-latest
+    if: github.event.inputs.browserstack == 'true' || github.event_name == 'schedule'
+    needs: smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - name: Run on BrowserStack
+        run: npm run test:browserstack
+        env:
+          CI: true
+          BROWSERSTACK: true
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browserstack-report
+          path: playwright-report/
+          retention-days: 30
+
+  # ─── Daily Health Check ───────────────────────────────────
+  health-check:
+    name: 🏥 Daily Health Check
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install chromium --with-deps
+      - name: Create output dirs
+        run: mkdir -p test-results playwright-report
+      - name: Run health check tests
+        run: npx playwright test --grep "@health" --project=chromium
+        env:
+          CI: true
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      - name: Upload health report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: health-report-${{ github.run_id }}
+          path: |
+            test-results/health-report.json
+            playwright-report/
+          retention-days: 30
+      - name: Notify on failure
+        if: failure()
+        uses: 8398a7/action-slack@v3
+        with:
+          status: failure
+          text: '🔴 Daily health check FAILED! Check the report.'
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # ─── Merge Reports & Publish ─────────────────────────────
+  publish-report:
+    name: 📊 Publish Test Report
+    runs-on: ubuntu-latest
+    needs: [regression]
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: regression-report-*
+          merge-multiple: true
+          path: all-reports/
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: all-reports/
+          destination_dir: reports/${{ github.run_number }}
